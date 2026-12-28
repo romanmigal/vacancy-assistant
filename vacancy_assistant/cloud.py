@@ -27,8 +27,7 @@ from .textio import read_json, write_json
 
 CONFIG = "облако.json"
 OAUTH = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-# С июля 2026 года Сбер рекомендует api.giga.chat; прежний адрес работает — он запасной
-BASES = ["https://api.giga.chat", "https://gigachat.devices.sberbank.ru"]
+API_BASE = "https://api.giga.chat/v1"
 SCOPES = {"GIGACHAT_API_PERS": "физическое лицо",
           "GIGACHAT_API_B2B": "компания, предоплата",
           "GIGACHAT_API_CORP": "компания, постоплата"}
@@ -36,7 +35,6 @@ DEFAULT_MODEL = "GigaChat-2-Pro"
 CA_FILE = Path(__file__).resolve().parent / "certs" / "russian_trusted_ca.pem"
 
 _token = {"key": None, "value": None, "until": 0}
-_base = {"url": None}
 _lock = threading.Lock()
 
 
@@ -191,37 +189,22 @@ def token(cfg, force=False):
 
 
 def _api(cfg, path, body=None, timeout=300):
-    """Запрос к GigaChat API: основной адрес, при отказе — запасной; истёкший токен — обновить и повторить."""
+    """При ответе 401 обновляем токен и повторяем запрос один раз."""
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    bases = [_base["url"]] if _base["url"] else BASES
-    last = None
-    for base in bases:
-        for attempt in range(2):
-            headers = {"Authorization": f"Bearer {token(cfg, force=attempt > 0)}", "Accept": "application/json"}
-            if data:
-                headers["Content-Type"] = "application/json"
-            try:
-                result = _request(base + path, data, headers, timeout)
-                _base["url"] = base
-                return result
-            except CloudNetError as e:
-                last = e
-                if base != bases[-1]:
-                    break                              # адрес не отвечает — пробуем запасной
+    for force in (False, True):
+        headers = {"Authorization": f"Bearer {token(cfg, force=force)}", "Accept": "application/json"}
+        if data:
+            headers["Content-Type"] = "application/json"
+        try:
+            return _request(API_BASE + path, data, headers, timeout)
+        except CloudHTTPError as e:
+            if e.code != 401 or force:
                 raise
-            except CloudHTTPError as e:
-                last = e
-                if e.code == 401 and attempt == 0:
-                    continue                           # токен истёк раньше срока — новый и ещё раз
-                if e.code in (403, 404) and base != bases[-1]:
-                    break                              # этот адрес не пускает — пробуем запасной
-                raise
-    raise last
 
 
 def models(cfg):
     """Модели для текста, доступные по ключу (для выбора в настройках); модели эмбеддингов — не для нас."""
-    return sorted(m["id"] for m in _api(cfg, "/api/v1/models", timeout=30).get("data", [])
+    return sorted(m["id"] for m in _api(cfg, "/models", timeout=30).get("data", [])
                   if "embed" not in m["id"].lower())
 
 
@@ -247,7 +230,7 @@ def ask(prompt, options=None, cfg=None):
             "messages": [{"role": "user", "content": hidden.prompt(prompt) if hidden else prompt}],
             "temperature": max(0.01, float(options.get("temperature", 0.3))),
             "max_tokens": int(options.get("num_predict", 1500))}
-    answer = waiting.run(lambda: _api(cfg, "/api/v1/chat/completions", body, timeout=CHAT_TIMEOUT), "GigaChat", CHAT_LIMIT,
+    answer = waiting.run(lambda: _api(cfg, "/chat/completions", body, timeout=CHAT_TIMEOUT), "GigaChat", CHAT_LIMIT,
                          AssistantError(f"GigaChat не ответил за {CHAT_LIMIT // 60} минуты — пропускаю. Разобрать можно "
                                         "позже кнопкой «Разобрать заново»."))
     try:

@@ -44,7 +44,6 @@ class Cloud(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         cloud._token.update(key=None, value=None, until=0)
-        cloud._base["url"] = None
         for name in ("ivan", "maria"):                                          # два профиля на одном компьютере
             shutil.copytree(FIXTURES / "профили" / "example", self.root / name)
         self.ivan, self.maria = Profile("ivan", self.root), Profile("maria", self.root)
@@ -70,8 +69,7 @@ class Cloud(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((self.root / cloud.CONFIG).stat().st_mode), 0o600)
         self.assertEqual(model.current_model(), "GigaChat-2-Pro")
         self.assertEqual(model.ask_model("Привет", options={"temperature": 0, "num_predict": 50}), "Работает")
-        url, headers, data = self.fake.calls[-1]
-        self.assertTrue(url.endswith("/api/v1/chat/completions"))
+        _, headers, data = self.fake.calls[-1]
         self.assertEqual(headers["Authorization"], "Bearer tok")
         self.assertIn(b'"max_tokens": 50', data)
         oauth = sum(1 for u, _, _ in self.fake.calls if u == cloud.OAUTH)
@@ -106,15 +104,13 @@ class Cloud(unittest.TestCase):
         self.assertTrue(cloud.active(Profile("maria", self.root)))             # у Марии облако осталось
         self.assertNotIn("enabled", json.loads((self.root / cloud.CONFIG).read_text(encoding="utf-8")))
 
-    def test_falls_back_when_main_address_fails(self):
-        def flaky(url, data=None, headers=None, timeout=60):
-            if url.startswith(cloud.BASES[0]):
-                raise cloud.CloudNetError("timeout")                            # новый адрес не отвечает
-            return self.fake(url, data, headers, timeout)
-        with mock.patch.object(cloud, "_request", flaky):
-            cloud.save(self.root, True, auth_key="k", consent=True, profile=self.ivan)
-            self.assertEqual(model.ask_model("Привет"), "Работает")
-        self.assertEqual(cloud._base["url"], cloud.BASES[1])                   # запомнил рабочий адрес
+    def test_check_uses_current_endpoints(self):
+        cloud.check({"auth_key": "k"})
+        self.assertEqual([url for url, _, _ in self.fake.calls], [
+            "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+            "https://api.giga.chat/v1/models",
+            "https://api.giga.chat/v1/chat/completions",
+        ])
 
     def test_retries_short_network_drops(self):
         drops = {"left": 2}
